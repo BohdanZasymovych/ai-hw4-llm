@@ -1,0 +1,26 @@
+.claude/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Data and model artifacts
+*.csv
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.npy
+*.npz
+*.pkl
+*.joblib
+checkpoints/
+wandb/
+
+# OS / editors
+.DS_Store
+.vscode/
+.idea/
