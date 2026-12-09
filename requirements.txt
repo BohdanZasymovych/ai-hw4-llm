@@ -1,0 +1,9 @@
+# Local environment (analysis, parsing, caching). Kaggle already ships torch/transformers;
+# GPU-only packages (vllm, unsloth, peft, trl) are installed inside the Kaggle notebooks that need them.
+pandas
+kaggle
+six  # needed by kaggle at import
+matplotlib
+huggingface_hub
+ipykernel
+ipywidgets

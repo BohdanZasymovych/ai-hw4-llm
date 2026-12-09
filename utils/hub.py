@@ -2,7 +2,7 @@
 
 Call sync_down() at the top of a notebook and sync_up() after expensive steps.
 Auth: HF_TOKEN env var, `hf auth login` locally, or a Kaggle secret named HF_TOKEN.
-Repo: env var HW4_HF_REPO (e.g. "user/hw4-artifacts").
+Repo: env var HW4_HF_REPO, default "<your HF username>/hw4-artifacts".
 """
 import os
 
@@ -21,10 +21,7 @@ def _token() -> str | None:
 
 
 def _repo() -> str:
-    repo = os.environ.get("HW4_HF_REPO")
-    if not repo:
-        raise RuntimeError("Set HW4_HF_REPO, e.g. 'user/hw4-artifacts'")
-    return repo
+    return os.environ.get("HW4_HF_REPO") or f"{HfApi(token=_token()).whoami()['name']}/hw4-artifacts"
 
 
 def sync_up() -> None:

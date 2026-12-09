@@ -48,3 +48,7 @@ EXTRA_ARTIFACT_DIRS = (
 
 def ensure_dirs() -> None:
     ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def data_present() -> bool:
+    return all((DATA_DIR / f).exists() for f in REQUIRED_DATA_FILES)
