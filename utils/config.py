@@ -19,7 +19,7 @@ STRATEGIES = ["zero_shot", "cot", "few_shot", "tool"]
 STRATEGY_LABELS = {"zero_shot": "Zero-shot", "cot": "Chain-of-thought", "few_shot": "Few-shot", "tool": "Tool use"}
 MAX_TOKENS = {"zero_shot": 256, "cot": 1024, "few_shot": 1024, "tool": 512}
 N_SHOTS = 3  # same-skill examples from the train part, fixed by SEED
-DTYPE = "float16"  # T4 has no bfloat16; check that Gemma outputs are not empty or garbled
+DTYPE = "float32"  # vLLM rejects float16 for Gemma 3 and the T4 has no bfloat16; 16 GB of weights are split over both GPUs
 
 CATEGORIES = ["correct", "typical error", "format", "no answer", "truncated", "other"]
 CATEGORY_COLORS = {"correct": "#54A24B", "typical error": "#F2A93B", "format": "#72B7B2",

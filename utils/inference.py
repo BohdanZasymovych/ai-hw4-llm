@@ -1,11 +1,12 @@
-"""Batched generation with vLLM. Each model runs in its own worker process pinned to one GPU:
-two models run in parallel on two GPUs, and the GPU memory is freed when the worker exits."""
+"""Batched generation with vLLM. Each model runs in its own worker process using all GPUs (tensor parallel, float32
+does not fit on one T4), and the GPU memory is freed when the worker exits."""
 import os
 import subprocess
 import sys
 import time
 
 import pandas as pd
+from huggingface_hub import auth_check
 
 from .answers import extract_answer
 from .cache import cached, is_cached
@@ -23,12 +24,12 @@ SMOKE_PROMPT = [{"role": "user", "content": "Скільки буде 2+2? Від
 class LazyEngine:
     """vLLM model loaded on first use, so cached strategies never load it."""
 
-    def __init__(self, model_id: str):
-        self.model_id, self.llm = model_id, None
+    def __init__(self, model_id: str, tp: int = 1):
+        self.model_id, self.tp, self.llm = model_id, tp, None
 
     def _load(self):
         from vllm import LLM, SamplingParams
-        llm = LLM(self.model_id, dtype=DTYPE, max_model_len=4096, gpu_memory_utilization=0.85,
+        llm = LLM(self.model_id, dtype=DTYPE, tensor_parallel_size=self.tp, max_model_len=4096, gpu_memory_utilization=0.85,
                   limit_mm_per_prompt={"image": 0})
         texts = [o.outputs[0].text for o in llm.chat([SMOKE_PROMPT] * 4, SamplingParams(temperature=0, max_tokens=16), use_tqdm=False)]
         if not all("4" in t for t in texts):
@@ -66,15 +67,15 @@ def run_strategy(engine: LazyEngine, strategy: str, val: pd.DataFrame, fit: pd.D
 
 
 def _cache_args(model: str, strategy: str) -> dict:
-    key = {"model": MODELS[model], "strategy": strategy, "split": "val", "shots": N_SHOTS, "v": 1}
+    key = {"model": MODELS[model], "strategy": strategy, "split": "val", "shots": N_SHOTS, "dtype": DTYPE, "v": 1}
     return {"name": f"val_{model}_{strategy}", "key": key, "kind": "jsonl"}
 
 
-def run_model(model: str) -> None:
+def run_model(model: str, tp: int = 1) -> None:
     """All strategies of one model on the validation split; cached ones are skipped (the worker's job)."""
     train, split = load_train(), get_split()
     fit, val = train.iloc[split["train"]], train.iloc[split["val"]]
-    engine = LazyEngine(MODELS[model])
+    engine = LazyEngine(MODELS[model], tp)
     for strategy in STRATEGIES:
         cached(fn=lambda: run_strategy(engine, strategy, val, fit), **_cache_args(model, strategy))
 
@@ -91,33 +92,33 @@ def gpu_count() -> int:
 
 
 def run_models() -> None:
-    """Run every model in its own process, one per GPU at a time (both in parallel on two GPUs)."""
+    """Run the models that are not fully cached, one after another, each in its own process on all GPUs."""
     names = [m for m in MODELS if not all(is_cached(**_cache_args(m, s)) for s in STRATEGIES)]
     if not names:
         print("all results are cached")
         return
     n_gpu = gpu_count()
-    if n_gpu == 0:
-        raise RuntimeError("No GPU found: switch the accelerator to GPU T4 x2")
+    if n_gpu < 2:
+        raise RuntimeError(f"Found {n_gpu} GPU(s): float32 needs both T4s, switch the accelerator to GPU T4 x2")
     token = _token()
-    env = {**os.environ, **({"HF_TOKEN": token} if token else {})}  # Gemma weights are gated
+    for model in names:  # fail now, not after the install and the download
+        try:
+            auth_check(MODELS[model], token=token)
+        except Exception as e:
+            raise RuntimeError(f"No access to {MODELS[model]}: accept its licence on Hugging Face with the account of "
+                               f"the HF_TOKEN secret (a fine-grained token also needs the gated-repos permission): {e}")
+    env = {**os.environ, "HW4_TP": str(n_gpu), **({"HF_TOKEN": token} if token else {})}
     (ARTIFACTS_DIR / "logs").mkdir(parents=True, exist_ok=True)
     failed = []
-    for i in range(0, len(names), n_gpu):
-        start, jobs = time.time(), []
-        for gpu, model in enumerate(names[i:i + n_gpu]):
-            log = open(ARTIFACTS_DIR / "logs" / f"{model}.log", "w")
-            proc = subprocess.Popen([sys.executable, "-m", "utils.worker", model], cwd=REPO_ROOT, stdout=log,
-                                    stderr=subprocess.STDOUT, env={**env, "CUDA_VISIBLE_DEVICES": str(gpu)})
-            jobs.append((model, gpu, proc, log))
-        for model, gpu, proc, log in jobs:
-            code = proc.wait()
-            log.close()
-            print(f"{model}: GPU {gpu}, {'done' if code == 0 else 'FAILED'} after {(time.time() - start) / 60:.1f} min")
-            if code:
-                failed.append(model)
-    for model in failed:
-        tail = (ARTIFACTS_DIR / "logs" / f"{model}.log").read_text().splitlines()[-15:]
-        print(f"--- {model} log tail ---\n" + "\n".join(tail))
+    for model in names:
+        start = time.time()
+        with open(ARTIFACTS_DIR / "logs" / f"{model}.log", "w") as log:
+            code = subprocess.run([sys.executable, "-m", "utils.worker", model], cwd=REPO_ROOT, stdout=log,
+                                  stderr=subprocess.STDOUT, env=env).returncode
+        print(f"{model}: {'done' if code == 0 else 'FAILED'} after {(time.time() - start) / 60:.1f} min")
+        if code:
+            tail = (ARTIFACTS_DIR / "logs" / f"{model}.log").read_text().splitlines()[-15:]
+            print(f"--- {model} log tail ---\n" + "\n".join(tail))
+            failed.append(model)
     if failed:
         raise RuntimeError(f"failed: {failed}; finished steps are cached, fix the cause and rerun")
