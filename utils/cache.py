@@ -77,6 +77,11 @@ def artifact_dir(name: str, key: dict) -> Path:
     return path
 
 
+def is_cached(name: str, key: dict, kind: str = "pickle") -> bool:
+    return any((base / f"{name}{_EXT[kind]}").exists() and _key_matches(base, name, key)
+               for base in (ARTIFACTS_DIR, *EXTRA_ARTIFACT_DIRS))
+
+
 def cached(name: str, fn: Callable[[], Any], *, key: dict, kind: str = "pickle", force: bool = False) -> Any:
     """Return the saved result for `name` if its key matches `key`; otherwise run `fn()`, save and return it."""
     if kind not in _EXT:
