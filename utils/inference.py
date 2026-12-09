@@ -1,6 +1,7 @@
 """Batched generation with vLLM. Each model runs in its own worker process using all GPUs (tensor parallel, float32
 does not fit on one T4), and the GPU memory is freed when the worker exits."""
 import os
+import re
 import subprocess
 import sys
 import time
@@ -12,7 +13,7 @@ from .answers import extract_answer
 from .cache import cached, is_cached
 from .config import DTYPE, MAX_TOKENS, MODELS, N_SHOTS, STRATEGIES
 from .data import load_train
-from .hub import _token
+from .hub import _token, sync_up
 from .paths import ARTIFACTS_DIR, REPO_ROOT
 from .prompts import build_messages, few_shots
 from .split import get_split
@@ -29,8 +30,9 @@ class LazyEngine:
 
     def _load(self):
         from vllm import LLM, SamplingParams
+        # Eager mode skips CUDA graph capture and the custom all-reduce needs NVLink: both common startup failures on 2xT4.
         llm = LLM(self.model_id, dtype=DTYPE, tensor_parallel_size=self.tp, max_model_len=4096, gpu_memory_utilization=0.85,
-                  limit_mm_per_prompt={"image": 0})
+                  limit_mm_per_prompt={"image": 0}, enforce_eager=True, disable_custom_all_reduce=True)
         texts = [o.outputs[0].text for o in llm.chat([SMOKE_PROMPT] * 4, SamplingParams(temperature=0, max_tokens=16), use_tqdm=False)]
         if not all("4" in t for t in texts):
             raise RuntimeError(f"Smoke test failed, the model output looks garbled (float16 overflow?): {texts}")
@@ -109,16 +111,20 @@ def run_models() -> None:
                                f"the HF_TOKEN secret (a fine-grained token also needs the gated-repos permission): {e}")
     env = {**os.environ, "HW4_TP": str(n_gpu), **({"HF_TOKEN": token} if token else {})}
     (ARTIFACTS_DIR / "logs").mkdir(parents=True, exist_ok=True)
-    failed = []
     for model in names:
-        start = time.time()
-        with open(ARTIFACTS_DIR / "logs" / f"{model}.log", "w") as log:
+        start, log_path = time.time(), ARTIFACTS_DIR / "logs" / f"{model}.log"
+        with open(log_path, "w") as log:
             code = subprocess.run([sys.executable, "-m", "utils.worker", model], cwd=REPO_ROOT, stdout=log,
                                   stderr=subprocess.STDOUT, env=env).returncode
         print(f"{model}: {'done' if code == 0 else 'FAILED'} after {(time.time() - start) / 60:.1f} min")
-        if code:
-            tail = (ARTIFACTS_DIR / "logs" / f"{model}.log").read_text().splitlines()[-15:]
-            print(f"--- {model} log tail ---\n" + "\n".join(tail))
-            failed.append(model)
-    if failed:
-        raise RuntimeError(f"failed: {failed}; finished steps are cached, fix the cause and rerun")
+        if code:  # stop: the next model would most likely fail the same way
+            print(f"--- {model}: errors in the log ---\n" + "\n".join(_error_lines(log_path)))
+            sync_up()  # the full log goes to the HF repo (logs/) for debugging
+            raise RuntimeError(f"{model} failed, full log: {log_path}; finished steps are cached, fix the cause and rerun")
+
+
+def _error_lines(path, n: int = 25) -> list[str]:
+    """The lines that explain a failure (vLLM prints the root cause far above the final traceback)."""
+    pattern = re.compile(r"error|exception|out of memory|not supported|unsupported|failed", re.IGNORECASE)
+    lines = path.read_text(errors="replace").splitlines()
+    return [line for line in lines if pattern.search(line)][-n:] or lines[-n:]
