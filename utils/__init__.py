@@ -3,7 +3,7 @@ from .cache import artifact_dir, cached
 from .config import (ANSWER_COL, ANSWER_COLORS, ANSWER_TYPES, CATEGORIES, CATEGORY_COLORS, ID_COL, MODEL_COLORS,
                      MODEL_LABELS, MODELS, N_SHOTS, PROBLEM_COL, SEED, SKILL_COL, STRATEGIES, STRATEGY_LABELS, VAL_FRAC)
 from .data import ensure_data, load_sample, load_test, load_train
-from .errors import classify
+from .errors import classify, outputs_markdown
 from .hub import sync_down, sync_up
 from .paths import ARTIFACTS_DIR, DATA_DIR, ENV
 from .prompts import build_messages, few_shots
@@ -14,5 +14,5 @@ __all__ = [
     "ID_COL", "MODELS", "MODEL_COLORS", "MODEL_LABELS", "N_SHOTS", "PROBLEM_COL", "SEED", "SKILL_COL", "STRATEGIES",
     "STRATEGY_LABELS", "VAL_FRAC", "accuracy", "answer_type", "artifact_dir", "build_messages", "cached", "classify",
     "ensure_data", "extract_answer", "few_shots", "get_split", "is_canonical", "load_sample", "load_test", "load_train",
-    "normalize", "sync_down", "sync_up",
+    "normalize", "outputs_markdown", "sync_down", "sync_up",
 ]
