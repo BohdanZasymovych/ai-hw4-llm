@@ -1,5 +1,6 @@
-"""Batched generation with vLLM. Each model runs in its own worker process using all GPUs (tensor parallel, float32
-does not fit on one T4), and the GPU memory is freed when the worker exits."""
+"""Batched greedy generation with Hugging Face transformers in float32 (Gemma 3 overflows in float16, the T4 has no
+bfloat16). The weights are split over both T4s; each model runs in its own worker process, so the GPU memory is
+freed when the worker exits."""
 import os
 import re
 import subprocess
@@ -11,7 +12,7 @@ from huggingface_hub import auth_check
 
 from .answers import extract_answer
 from .cache import cached, is_cached
-from .config import DTYPE, MAX_TOKENS, MODELS, N_SHOTS, STRATEGIES
+from .config import BATCH_SIZE, DTYPE, MAX_TOKENS, MODELS, N_SHOTS, STRATEGIES
 from .data import load_train
 from .hub import _token, sync_up
 from .paths import ARTIFACTS_DIR, REPO_ROOT
@@ -23,26 +24,54 @@ SMOKE_PROMPT = [{"role": "user", "content": "Скільки буде 2+2? Від
 
 
 class LazyEngine:
-    """vLLM model loaded on first use, so cached strategies never load it."""
+    """Model loaded on first use, so cached strategies never load it."""
 
-    def __init__(self, model_id: str, tp: int = 1):
-        self.model_id, self.tp, self.llm = model_id, tp, None
+    def __init__(self, model_id: str, smoke_test: bool = True):
+        self.model_id, self.smoke_test, self.model = model_id, smoke_test, None
 
-    def _load(self):
-        from vllm import LLM, SamplingParams
-        # Eager mode skips CUDA graph capture and the custom all-reduce needs NVLink: both common startup failures on 2xT4.
-        llm = LLM(self.model_id, dtype=DTYPE, tensor_parallel_size=self.tp, max_model_len=4096, gpu_memory_utilization=0.85,
-                  limit_mm_per_prompt={"image": 0}, enforce_eager=True, disable_custom_all_reduce=True)
-        texts = [o.outputs[0].text for o in llm.chat([SMOKE_PROMPT] * 4, SamplingParams(temperature=0, max_tokens=16), use_tqdm=False)]
-        if not all("4" in t for t in texts):
-            raise RuntimeError(f"Smoke test failed, the model output looks garbled (float16 overflow?): {texts}")
-        return llm
+    def _load(self) -> None:
+        import torch
+        from transformers import AutoModelForImageTextToText, AutoTokenizer
+        self.tokenizer = AutoTokenizer.from_pretrained(self.model_id, padding_side="left")
+        self.model = AutoModelForImageTextToText.from_pretrained(
+            self.model_id, dtype=getattr(torch, DTYPE), device_map="balanced" if torch.cuda.is_available() else None).eval()
+        self.eos = set(self.model.generation_config.eos_token_id or [self.tokenizer.eos_token_id])
+        if self.smoke_test:
+            texts, _ = self._generate([SMOKE_PROMPT] * 4, 16, len(SMOKE_PROMPT))
+            if not all("4" in t for t in texts):
+                raise RuntimeError(f"Smoke test failed, the model output looks garbled: {texts}")
 
-    def chat(self, conversations: list, max_tokens: int):
-        from vllm import SamplingParams
-        self.llm = self.llm or self._load()
-        outputs = self.llm.chat(conversations, SamplingParams(temperature=0, max_tokens=max_tokens), use_tqdm=False)
-        return [o.outputs[0].text for o in outputs], [o.outputs[0].finish_reason == "length" for o in outputs]
+    def _generate(self, conversations: list, max_tokens: int, batch_size: int) -> tuple[list, list]:
+        """Generate in batches of similar length (less padding); halve the batch on out-of-memory and retry."""
+        import torch
+        prompts = [self.tokenizer.apply_chat_template(c, tokenize=False, add_generation_prompt=True) for c in conversations]
+        order = sorted(range(len(prompts)), key=lambda i: len(prompts[i]))
+        texts, truncated, start = [None] * len(prompts), [None] * len(prompts), 0
+        while start < len(order):
+            idx = order[start:start + batch_size]
+            batch = self.tokenizer([prompts[i] for i in idx], return_tensors="pt", padding=True,
+                                   add_special_tokens=False).to(self.model.device)  # the chat template adds <bos>
+            try:
+                with torch.inference_mode():
+                    out = self.model.generate(**batch, max_new_tokens=max_tokens, do_sample=False, top_p=None, top_k=None)
+            except torch.OutOfMemoryError:
+                if batch_size == 1:
+                    raise
+                batch_size //= 2
+                torch.cuda.empty_cache()
+                print(f"out of memory, batch size -> {batch_size}", flush=True)
+                continue
+            for j, i in enumerate(idx):
+                new = out[j, batch["input_ids"].shape[1]:].tolist()
+                texts[i] = self.tokenizer.decode(new, skip_special_tokens=True)
+                truncated[i] = not self.eos.intersection(new)
+            start += len(idx)
+        return texts, truncated
+
+    def chat(self, conversations: list, max_tokens: int) -> tuple[list, list]:
+        if self.model is None:
+            self._load()
+        return self._generate(conversations, max_tokens, BATCH_SIZE)
 
 
 def _check(df: pd.DataFrame, val: pd.DataFrame, strategy: str) -> None:
@@ -73,11 +102,11 @@ def _cache_args(model: str, strategy: str) -> dict:
     return {"name": f"val_{model}_{strategy}", "key": key, "kind": "jsonl"}
 
 
-def run_model(model: str, tp: int = 1) -> None:
+def run_model(model: str) -> None:
     """All strategies of one model on the validation split; cached ones are skipped (the worker's job)."""
     train, split = load_train(), get_split()
     fit, val = train.iloc[split["train"]], train.iloc[split["val"]]
-    engine = LazyEngine(MODELS[model], tp)
+    engine = LazyEngine(MODELS[model])
     for strategy in STRATEGIES:
         cached(fn=lambda: run_strategy(engine, strategy, val, fit), **_cache_args(model, strategy))
 
@@ -94,14 +123,14 @@ def gpu_count() -> int:
 
 
 def run_models() -> None:
-    """Run the models that are not fully cached, one after another, each in its own process on all GPUs."""
+    """Run the models that are not fully cached, one after another, each in its own process on both GPUs."""
     names = [m for m in MODELS if not all(is_cached(**_cache_args(m, s)) for s in STRATEGIES)]
     if not names:
         print("all results are cached")
         return
     n_gpu = gpu_count()
     if n_gpu < 2:
-        raise RuntimeError(f"Found {n_gpu} GPU(s): float32 needs both T4s, switch the accelerator to GPU T4 x2")
+        raise RuntimeError(f"Found {n_gpu} GPU(s): the float32 model needs both T4s, switch the accelerator to GPU T4 x2")
     token = _token()
     for model in names:  # fail now, not after the install and the download
         try:
@@ -109,7 +138,7 @@ def run_models() -> None:
         except Exception as e:
             raise RuntimeError(f"No access to {MODELS[model]}: accept its licence on Hugging Face with the account of "
                                f"the HF_TOKEN secret (a fine-grained token also needs the gated-repos permission): {e}")
-    env = {**os.environ, "HW4_TP": str(n_gpu), **({"HF_TOKEN": token} if token else {})}
+    env = {**os.environ, **({"HF_TOKEN": token} if token else {})}
     (ARTIFACTS_DIR / "logs").mkdir(parents=True, exist_ok=True)
     for model in names:
         start, log_path = time.time(), ARTIFACTS_DIR / "logs" / f"{model}.log"
@@ -124,7 +153,7 @@ def run_models() -> None:
 
 
 def _error_lines(path, n: int = 25) -> list[str]:
-    """The lines that explain a failure (vLLM prints the root cause far above the final traceback)."""
+    """The lines that explain a failure (the root cause is often printed far above the final traceback)."""
     pattern = re.compile(r"error|exception|out of memory|not supported|unsupported|failed", re.IGNORECASE)
     lines = path.read_text(errors="replace").splitlines()
     return [line for line in lines if pattern.search(line)][-n:] or lines[-n:]

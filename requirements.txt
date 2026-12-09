@@ -1,5 +1,6 @@
-# Local environment (analysis, parsing, caching). Kaggle already ships torch/transformers;
-# GPU-only packages (vllm, unsloth, peft, trl) are installed inside the Kaggle notebooks that need them.
+# Local environment (analysis, parsing, caching, CPU tests). Kaggle already ships torch/transformers;
+# training packages (unsloth, peft, trl) are installed inside the Kaggle notebooks that need them.
+# Locally, install the CPU build of torch: pip install torch --index-url https://download.pytorch.org/whl/cpu
 pandas
 kaggle
 six  # needed by kaggle at import
@@ -7,3 +8,6 @@ matplotlib
 huggingface_hub
 ipykernel
 ipywidgets
+torch
+transformers
+accelerate
