@@ -12,7 +12,7 @@ from huggingface_hub import auth_check
 
 from .answers import extract_answer
 from .cache import cached, is_cached
-from .config import BATCH_SIZE, DTYPE, MAX_TOKENS, MODELS, N_SHOTS, STRATEGIES
+from .config import BATCH_SIZE, DTYPE, MAX_TOKENS, MODELS, N_SHOTS, SEED, STRATEGIES
 from .data import load_train
 from .hub import _token, sync_up
 from .paths import ARTIFACTS_DIR, REPO_ROOT
@@ -24,18 +24,28 @@ SMOKE_PROMPT = [{"role": "user", "content": "Скільки буде 2+2? Від
 
 
 class LazyEngine:
-    """Model loaded on first use, so cached strategies never load it."""
+    """Model loaded on first use, so cached strategies never load it. Greedy by default; `sampling` holds generate()
+    arguments for sampling. `adapter` is a LoRA adapter folder merged into the weights after loading."""
 
-    def __init__(self, model_id: str, smoke_test: bool = True):
-        self.model_id, self.smoke_test, self.model = model_id, smoke_test, None
+    def __init__(self, model_id: str, smoke_test: bool = True, dtype: str = DTYPE, sampling: dict | None = None,
+                 adapter: str | None = None, batch_size: int = BATCH_SIZE):
+        self.model_id, self.smoke_test, self.dtype, self.adapter, self.batch_size = model_id, smoke_test, dtype, adapter, batch_size
+        self.sampling = sampling or {"do_sample": False, "top_p": None, "top_k": None}
+        self.model = None
 
     def _load(self) -> None:
         import torch
-        from transformers import AutoModelForImageTextToText, AutoTokenizer
+        from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForImageTextToText, AutoTokenizer
+        torch.manual_seed(SEED)
         self.tokenizer = AutoTokenizer.from_pretrained(self.model_id, padding_side="left")
-        self.model = AutoModelForImageTextToText.from_pretrained(
-            self.model_id, dtype=getattr(torch, DTYPE), device_map="balanced" if torch.cuda.is_available() else None).eval()
-        self.eos = set(self.model.generation_config.eos_token_id or [self.tokenizer.eos_token_id])
+        # Gemma 3 4B is a vision-language model; the teacher (Qwen3) is text-only
+        cls = AutoModelForImageTextToText if hasattr(AutoConfig.from_pretrained(self.model_id), "vision_config") else AutoModelForCausalLM
+        self.model = cls.from_pretrained(
+            self.model_id, dtype=getattr(torch, self.dtype), device_map="balanced" if torch.cuda.is_available() else None).eval()
+        if self.adapter:
+            self.model = _merge_adapter(self.model, self.adapter)
+        eos = self.model.generation_config.eos_token_id or self.tokenizer.eos_token_id
+        self.eos = set(eos if isinstance(eos, list) else [eos])
         if self.smoke_test:
             texts, _ = self._generate([SMOKE_PROMPT] * 4, 16, len(SMOKE_PROMPT))
             if not all("4" in t for t in texts):
@@ -53,7 +63,7 @@ class LazyEngine:
                                    add_special_tokens=False).to(self.model.device)  # the chat template adds <bos>
             try:
                 with torch.inference_mode():
-                    out = self.model.generate(**batch, max_new_tokens=max_tokens, do_sample=False, top_p=None, top_k=None)
+                    out = self.model.generate(**batch, max_new_tokens=max_tokens, **self.sampling)
             except torch.OutOfMemoryError:
                 if batch_size == 1:
                     raise
@@ -71,7 +81,28 @@ class LazyEngine:
     def chat(self, conversations: list, max_tokens: int) -> tuple[list, list]:
         if self.model is None:
             self._load()
-        return self._generate(conversations, max_tokens, BATCH_SIZE)
+        return self._generate(conversations, max_tokens, self.batch_size)
+
+
+def _merge_adapter(model, adapter: str):
+    """Merge a LoRA adapter into the weights. Fails if its weights did not load: a module-name mismatch would otherwise
+    silently leave the base model (the LoRA B matrices start at zero)."""
+    from peft import PeftModel
+    model = PeftModel.from_pretrained(model, adapter)
+    if not any(p.abs().sum() > 0 for name, p in model.named_parameters() if "lora_B" in name):
+        raise RuntimeError(f"The LoRA weights of {adapter} were not loaded into the model")
+    return model.merge_and_unload().eval()
+
+
+def check_access(model_ids: list[str]) -> None:
+    """Fail now, not after the install and the download, if a gated model is not accessible."""
+    token = _token()
+    for model_id in model_ids:
+        try:
+            auth_check(model_id, token=token)
+        except Exception as e:
+            raise RuntimeError(f"No access to {model_id}: accept its licence on Hugging Face with the account of the "
+                               f"HF_TOKEN secret (a fine-grained token also needs the gated-repos permission): {e}")
 
 
 def _check(df: pd.DataFrame, val: pd.DataFrame, strategy: str) -> None:
@@ -132,14 +163,9 @@ def run_models() -> None:
     n_gpu = gpu_count()
     if n_gpu < 2:
         raise RuntimeError(f"Found {n_gpu} GPU(s): the float32 model needs both T4s, switch the accelerator to GPU T4 x2")
+    check_access([MODELS[m] for m in names])
     token = _token()
-    for model in names:  # fail now, not after the install and the download
-        try:
-            auth_check(MODELS[model], token=token)
-        except Exception as e:
-            raise RuntimeError(f"No access to {MODELS[model]}: accept its licence on Hugging Face with the account of "
-                               f"the HF_TOKEN secret (a fine-grained token also needs the gated-repos permission): {e}")
-    env = {**os.environ, **({"HF_TOKEN": token} if token else {})}
+    env ={**os.environ, **({"HF_TOKEN": token} if token else {})}
     (ARTIFACTS_DIR / "logs").mkdir(parents=True, exist_ok=True)
     for model in names:
         start, log_path = time.time(), ARTIFACTS_DIR / "logs" / f"{model}.log"

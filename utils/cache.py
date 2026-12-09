@@ -77,6 +77,14 @@ def artifact_dir(name: str, key: dict) -> Path:
     return path
 
 
+def find_artifact(name: str, key: dict, marker: str) -> Path | None:
+    """A finished artifact dir: it holds `marker` (the file written last) and its key matches. None if there is none."""
+    for base in (ARTIFACTS_DIR, *EXTRA_ARTIFACT_DIRS):
+        if (base / name / marker).exists() and _key_matches(base, name, key):
+            return base / name
+    return None
+
+
 def is_cached(name: str, key: dict, kind: str = "pickle") -> bool:
     return any((base / f"{name}{_EXT[kind]}").exists() and _key_matches(base, name, key)
                for base in (ARTIFACTS_DIR, *EXTRA_ARTIFACT_DIRS))

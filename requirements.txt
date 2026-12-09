@@ -1,5 +1,5 @@
 # Local environment (analysis, parsing, caching, CPU tests). Kaggle already ships torch/transformers;
-# training packages (unsloth, peft, trl) are installed inside the Kaggle notebooks that need them.
+# Unsloth (training) is installed inside the Kaggle notebook that needs it; peft also locally for the CPU test.
 # Locally, install the CPU build of torch: pip install torch --index-url https://download.pytorch.org/whl/cpu
 pandas
 kaggle
@@ -11,3 +11,4 @@ ipywidgets
 torch
 transformers
 accelerate
+peft
