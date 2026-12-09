@@ -75,10 +75,11 @@ class LazyEngine:
 
 
 def _check(df: pd.DataFrame, val: pd.DataFrame, strategy: str) -> None:
-    """Fail before caching if the outputs are unusable, so a broken run is never saved."""
+    """Fail before caching if the outputs are unusable, so a broken run is never saved. Failing tool code is a
+    model error to analyse, not a broken run, so tool use is checked for empty outputs only."""
     assert df["id"].tolist() == val["id"].tolist(), "ids are not aligned with the validation split"
     empty, unparsed = (df["raw"].str.strip().str.len() < 2).mean(), (~df["ok"]).mean()
-    if empty > 0.05 or unparsed > 0.5:
+    if empty > 0.05 or (strategy != "tool" and unparsed > 0.5):
         raise ValueError(f"{strategy}: {empty:.0%} empty and {unparsed:.0%} unparsed outputs, the generation looks broken")
 
 
