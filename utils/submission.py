@@ -1,15 +1,20 @@
 """Test predictions (notebook 04): every fine-tuned adapter answers test.csv in the same way as on validation, then
 a single-model submission and a majority-vote submission are written in the format of sample_submission.csv."""
+import hashlib
+import os
+import subprocess
+import sys
+
 import pandas as pd
 
 from .answers import is_canonical, normalize
 from .cache import cached, is_cached
 from .config import BASE, DTYPE, FINAL, MODELS, TEST_MAX_TOKENS, VARIANTS
-from .data import load_sample, load_test
+from .data import COMPETITION, load_sample, load_test
 from .finetune import _adapter_key, _lanes, _launch, _missing, adapter_path
 from .hub import sync_up
 from .inference import LazyEngine, run_strategy
-from .paths import ARTIFACTS_DIR
+from .paths import ARTIFACTS_DIR, ENV
 
 N_TEST_SHARDS = 4  # each adapter's test answers are cached and uploaded in parts, so a lost session loses little
 ORDER = [FINAL, *(v for v in VARIANTS if v != FINAL)]  # the single submission first
@@ -59,3 +64,33 @@ def write_submission(pred: pd.Series, name: str) -> pd.DataFrame:
     path.parent.mkdir(parents=True, exist_ok=True)
     sub.to_csv(path, index=False)
     return sub
+
+
+def _kaggle_env() -> dict:
+    """Kaggle API credentials: ~/.kaggle locally, the KAGGLE_USERNAME and KAGGLE_KEY secrets in a Kaggle notebook."""
+    if ENV != "kaggle":
+        return {}
+    from kaggle_secrets import UserSecretsClient
+    secrets = UserSecretsClient()
+    try:
+        return {"KAGGLE_USERNAME": secrets.get_secret("KAGGLE_USERNAME"), "KAGGLE_KEY": secrets.get_secret("KAGGLE_KEY")}
+    except Exception as e:
+        raise RuntimeError("Add the notebook secrets KAGGLE_USERNAME and KAGGLE_KEY (the values of kaggle.json, "
+                           "Kaggle settings -> API -> Create New Token)") from e
+
+
+def submit(name: str, message: str) -> str:
+    """Submit a saved submission file to the competition. A file that was already submitted unchanged is skipped,
+    so rerunning the notebook does not use up the 5 submissions per day."""
+    path = ARTIFACTS_DIR / "submissions" / f"{name}.csv"
+    marker = path.with_suffix(".submitted")  # checksum of the submitted file, uploaded with the artifacts
+    digest = hashlib.md5(path.read_bytes()).hexdigest()
+    if marker.exists() and marker.read_text() == digest:
+        return f"{name}: already submitted, skipped"
+    run = subprocess.run([sys.executable, "-m", "kaggle", "competitions", "submit", "-c", COMPETITION, "-f", str(path),
+                          "-m", message], capture_output=True, text=True, env={**os.environ, **_kaggle_env()})
+    output = (run.stdout + run.stderr).strip()
+    if run.returncode or "error" in output.lower():
+        raise RuntimeError(f"Submission of {name} failed: {output}")
+    marker.write_text(digest)
+    return f"{name}: {output.splitlines()[-1] if output else 'submitted'}"
