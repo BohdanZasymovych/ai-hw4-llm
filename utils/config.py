@@ -35,11 +35,16 @@ BASE = "mamay"  # best model of notebook 02
 # rounding, reducing fractions); taken from the statement, not from validation results.
 WEAK_SKILLS = ["N-ADD-MULTI", "N-SUB-MULTI", "D-ADD", "D-SUB", "D-MUL10", "N-ROUND", "F-REDUCE"]
 PER_PROBLEM, PER_PROBLEM_WEAK = 2, 4  # distinct solutions kept per problem; the weak skills get more (oversampling)
-# The main run and two ablations, each changing one factor: answer check of the teacher solutions, oversampling.
+# The main run and the ablations, each changing one factor: oversampling, answer check of the teacher solutions, and
+# the share of train-part problems used ("problems", default 1; the smaller subsets are nested), which shows whether
+# more problems (e.g. synthetic ones) would help.
 VARIANTS = {"main": {"verify": True, "oversample": True},
             "no_oversample": {"verify": True, "oversample": False},
-            "no_filter": {"verify": False, "oversample": True}}
-VARIANT_LABELS = {"main": "SFT", "no_oversample": "SFT, no oversampling", "no_filter": "SFT, no answer check"}
+            "no_filter": {"verify": False, "oversample": True},
+            "half": {"verify": True, "oversample": True, "problems": 0.5},
+            "quarter": {"verify": True, "oversample": True, "problems": 0.25}}
+VARIANT_LABELS = {"main": "SFT", "no_oversample": "SFT, no oversampling", "no_filter": "SFT, no answer check",
+                  "half": "SFT, 50% of problems", "quarter": "SFT, 25% of problems"}
 LORA = {"r": 32, "alpha": 32}
 TRAIN = {"epochs": 2, "lr": 2e-4, "batch": 4, "grad_accum": 4, "max_len": 1536}
 

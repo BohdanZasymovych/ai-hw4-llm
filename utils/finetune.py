@@ -84,9 +84,12 @@ def teacher_stats(teacher: pd.DataFrame, fit: pd.DataFrame) -> pd.DataFrame:
 # ---------- training data ----------
 
 def build_sft(teacher: pd.DataFrame, fit: pd.DataFrame, variant: str) -> pd.DataFrame:
-    """Training examples of one variant: complete teacher solutions, checked against the answer if `verify`,
-    at most PER_PROBLEM distinct ones per problem (PER_PROBLEM_WEAK for the weak skills if `oversample`)."""
+    """Training examples of one variant: complete teacher solutions of a share `problems` of the train part, checked
+    against the answer if `verify`, at most PER_PROBLEM distinct ones per problem (PER_PROBLEM_WEAK for the weak skills
+    if `oversample`)."""
     setup = VARIANTS[variant]
+    ids = fit["id"].sample(frac=1, random_state=SEED)  # fixed order, so the smaller subsets are nested
+    fit = fit[fit["id"].isin(ids.head(round(setup.get("problems", 1) * len(ids))))]
     df = teacher.merge(fit[["id", "skill", "statement", "answer"]], on="id")
     df = df[df["ok"] & ~df["truncated"]].assign(solution=lambda d: d["raw"].str.strip())
     df["correct"] = df["pred"] == df["answer"].map(normalize)
@@ -165,7 +168,7 @@ def train(variant: str) -> None:
     args = TrainingArguments(
         output_dir=tempfile.mkdtemp(), num_train_epochs=TRAIN["epochs"], learning_rate=TRAIN["lr"],
         per_device_train_batch_size=TRAIN["batch"], gradient_accumulation_steps=TRAIN["grad_accum"],
-        lr_scheduler_type="cosine", warmup_steps=max(1, steps // 20), logging_steps=5, save_strategy="no",
+        lr_scheduler_type="cosine", warmup_steps=max(1, steps // 20), logging_steps=min(5, steps), save_strategy="no",
         report_to="none", seed=SEED, fp16=cuda, optim="adamw_8bit" if cuda else "adamw_torch",
         remove_unused_columns=False)
     trainer = Trainer(model=model, args=args, train_dataset=examples,
@@ -291,7 +294,7 @@ LoRA adapter for [{MODELS[BASE]}](https://huggingface.co/{MODELS[BASE]}) that so
 problems step by step and ends with `Відповідь: <число>`. Homework 4 of UCU AI 2026.
 
 ## Training data
-- Problems: the train part of the competition's `train.csv` (the fixed validation split is held out).
+- Problems: {VARIANTS[variant].get("problems", 1):.0%} of the train part of the competition's `train.csv` (the fixed validation split is held out).
 - Solutions: written by the open teacher model [{TEACHER}](https://huggingface.co/{TEACHER}) ({TEACHER_SAMPLES} sampled
   solutions per problem, temperature {TEACHER_SAMPLING["temperature"]}).
 - Filtering: {"only solutions whose final answer equals the reference answer are kept" if VARIANTS[variant]["verify"] else "no answer check"};
