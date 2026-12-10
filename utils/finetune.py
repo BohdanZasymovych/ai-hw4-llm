@@ -279,8 +279,53 @@ def run_eval() -> None:
 
 # ---------- publication ----------
 
-def model_card(variant: str, n_examples: int, n_val: int, accuracy: float, baseline: float, baseline_name: str) -> str:
-    """Hugging Face model card of a published adapter."""
+def _data_lines(variant: str, n_examples: int) -> str:
+    setup = VARIANTS[variant]
+    weak = f", {PER_PROBLEM_WEAK} for the weak skills ({', '.join(WEAK_SKILLS)})" if setup["oversample"] else ""
+    check = "only solutions whose final answer equals the reference answer are kept" if setup["verify"] else "no answer check"
+    return (f"{setup.get('problems', 1):.0%} of the train-part problems; {check}; up to {PER_PROBLEM} distinct solutions "
+            f"per problem{weak}; {n_examples} training examples")
+
+
+def _card_sections(subfolder: str | None = None) -> str:
+    """Training setup, prompt and usage: the same for every adapter."""
+    template = build_messages("cot", "{statement}")[0]["content"]
+    sub = f', subfolder="{subfolder}"' if subfolder else ""
+    return f"""## Training setup
+Supervised fine-tuning with Unsloth (QLoRA: 4-bit base weights, float16 on a T4), loss on the solution tokens only.
+LoRA rank {LORA["r"]}, alpha {LORA["alpha"]}, attention and MLP projections of the language model;
+{TRAIN["epochs"]} epochs, learning rate {TRAIN["lr"]}, cosine schedule, effective batch {TRAIN["batch"] * TRAIN["grad_accum"]}.
+No test problems or test answers were used.
+
+## Prompt
+One user message (Gemma has no system role), the same as in training:
+```text
+{template.replace("{statement}", "<умова задачі>")}
+```
+The answer is the number after the last `Відповідь:`, written in the canonical format: an integer, a decimal with a
+dot and no trailing zeros, or a reduced fraction `a/b`.
+
+## Usage
+```python
+import torch
+from peft import PeftModel
+from transformers import AutoModelForImageTextToText, AutoTokenizer
+
+base_id = "{MODELS[BASE]}"
+tokenizer = AutoTokenizer.from_pretrained(base_id)
+base = AutoModelForImageTextToText.from_pretrained(base_id, dtype=torch.float32)  # Gemma 3 overflows in float16
+model = PeftModel.from_pretrained(base, "<this repo>"{sub}).merge_and_unload().eval()
+
+PROMPT = {template!r}
+messages = [{{"role": "user", "content": PROMPT.format(statement="Обчисли: 2709 : 3")}}]
+inputs = tokenizer.apply_chat_template(messages, add_generation_prompt=True, return_tensors="pt", return_dict=True)
+out = model.generate(**inputs, max_new_tokens=512, do_sample=False)
+print(tokenizer.decode(out[0, inputs["input_ids"].shape[1]:], skip_special_tokens=True))
+```
+"""
+
+
+def _card_header(title: str, intro: str) -> str:
     return f"""---
 base_model: {MODELS[BASE]}
 library_name: peft
@@ -288,34 +333,51 @@ language: [uk]
 license: gemma
 tags: [lora, math, ukrainian, unsloth]
 ---
-# MamayLM-4B math LoRA (grade-5 Ukrainian math)
+# {title}
 
-LoRA adapter for [{MODELS[BASE]}](https://huggingface.co/{MODELS[BASE]}) that solves grade-5 Ukrainian math word
-problems step by step and ends with `Відповідь: <число>`. Homework 4 of UCU AI 2026.
+{intro} Homework 4 of UCU AI 2026.
 
 ## Training data
-- Problems: {VARIANTS[variant].get("problems", 1):.0%} of the train part of the competition's `train.csv` (the fixed validation split is held out).
-- Solutions: written by the open teacher model [{TEACHER}](https://huggingface.co/{TEACHER}) ({TEACHER_SAMPLES} sampled
-  solutions per problem, temperature {TEACHER_SAMPLING["temperature"]}).
-- Filtering: {"only solutions whose final answer equals the reference answer are kept" if VARIANTS[variant]["verify"] else "no answer check"};
-  up to {PER_PROBLEM} distinct solutions per problem{f", {PER_PROBLEM_WEAK} for the weak skills ({', '.join(WEAK_SKILLS)})" if VARIANTS[variant]["oversample"] else ""}.
-- {n_examples} training examples. No test problems or test answers were used.
+Problems from the train part of the competition's `train.csv` (the fixed validation split is held out). Solutions
+written by the open teacher model [{TEACHER}](https://huggingface.co/{TEACHER}): {TEACHER_SAMPLES} sampled solutions per
+problem, temperature {TEACHER_SAMPLING["temperature"]}.
+"""
 
-## Training setup
-Supervised fine-tuning with Unsloth (QLoRA: 4-bit base weights, float16 on a T4), loss on the solution tokens only.
-LoRA rank {LORA["r"]}, alpha {LORA["alpha"]}, attention and MLP projections of the language model;
-{TRAIN["epochs"]} epochs, learning rate {TRAIN["lr"]}, cosine schedule, effective batch {TRAIN["batch"] * TRAIN["grad_accum"]}.
+
+def model_card(variant: str, n_examples: int, n_val: int, accuracy: float, baseline: float, baseline_name: str) -> str:
+    """Hugging Face model card of a published adapter."""
+    intro = (f"LoRA adapter for [{MODELS[BASE]}](https://huggingface.co/{MODELS[BASE]}) that solves grade-5 Ukrainian "
+             "math word problems step by step and ends with `Відповідь: <число>`.")
+    return f"""{_card_header("MamayLM-4B math LoRA (grade-5 Ukrainian math)", intro)}
+This adapter: {_data_lines(variant, n_examples)}.
 
 ## Validation accuracy
-Greedy decoding, the chain-of-thought prompt of the training data, exact match of the canonical answer on the fixed
-validation split ({n_val} problems): **{accuracy:.1%}**, against {baseline:.1%} for the base model with {baseline_name}.
+Greedy decoding, exact match of the canonical answer on the fixed validation split ({n_val} problems):
+**{accuracy:.1%}**, against {baseline:.1%} for the base model with {baseline_name}.
 
-## Usage
-```python
-from peft import PeftModel
-from transformers import AutoModelForImageTextToText, AutoTokenizer
-base = AutoModelForImageTextToText.from_pretrained("{MODELS[BASE]}", dtype="float32")
-model = PeftModel.from_pretrained(base, "<this repo>").merge_and_unload()
-tokenizer = AutoTokenizer.from_pretrained("{MODELS[BASE]}")
-```
+{_card_sections()}"""
+
+
+def vote_card(sizes: dict, n_val: int, accuracy: dict, final: str) -> str:
+    """Model card of the ensemble: one adapter per subfolder, answers combined by majority vote.
+    `sizes` maps a variant to its number of training examples, `accuracy` a label to a validation accuracy."""
+    intro = (f"Five LoRA adapters for [{MODELS[BASE]}](https://huggingface.co/{MODELS[BASE]}), one per subfolder, that "
+             "solve grade-5 Ukrainian math word problems step by step. Each adapter answers with greedy decoding, and the "
+             f"most frequent answer wins; a tie goes to `{final}`, the best single adapter on validation.")
+    rows = "\n".join(f"| `{v}` | {_data_lines(v, n)} |" for v, n in sizes.items())
+    scores = "\n".join(f"| {label} | {acc:.1%} |" for label, acc in accuracy.items())
+    return f"""{_card_header("MamayLM-4B math LoRA ensemble (grade-5 Ukrainian math)", intro)}
+| Subfolder | Training data |
+|---|---|
+{rows}
+
+## Validation accuracy
+Exact match of the canonical answer on the fixed validation split ({n_val} problems):
+
+| Configuration | Accuracy |
+|---|---|
+{scores}
+
+{_card_sections(final)}
+Repeat this for every subfolder and take the most frequent answer.
 """

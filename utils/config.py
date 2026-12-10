@@ -48,6 +48,11 @@ VARIANT_LABELS = {"main": "SFT", "no_oversample": "SFT, no oversampling", "no_fi
 LORA = {"r": 32, "alpha": 32}
 TRAIN = {"epochs": 2, "lr": 2e-4, "batch": 4, "grad_accum": 4, "max_len": 1536}
 
+# Submission (notebook 04): every adapter answers the test set; the single submission uses FINAL, the best full-data
+# adapter on validation (published in notebook 03), and the vote uses all adapters, a tie going to FINAL.
+FINAL = "no_oversample"
+TEST_MAX_TOKENS = 512  # the longest correct validation answer of the full-data adapters has about 400 tokens
+
 CATEGORIES = ["correct", "typical error", "format", "no answer", "truncated", "other"]
 CATEGORY_COLORS = {"correct": "#54A24B", "typical error": "#F2A93B", "format": "#72B7B2",
                    "no answer": "#9D9D9D", "truncated": "#B279A2", "other": "#E45756"}

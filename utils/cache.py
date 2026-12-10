@@ -90,8 +90,10 @@ def is_cached(name: str, key: dict, kind: str = "pickle") -> bool:
                for base in (ARTIFACTS_DIR, *EXTRA_ARTIFACT_DIRS))
 
 
-def cached(name: str, fn: Callable[[], Any], *, key: dict, kind: str = "pickle", force: bool = False) -> Any:
-    """Return the saved result for `name` if its key matches `key`; otherwise run `fn()`, save and return it."""
+def cached(name: str, fn: Callable[[], Any], *, key: dict, kind: str = "pickle", force: bool = False,
+           quiet: bool = False) -> Any:
+    """Return the saved result for `name` if its key matches `key`; otherwise run `fn()`, save and return it.
+    `quiet` hides the message about a loaded result."""
     if kind not in _EXT:
         raise ValueError(f"kind must be one of {list(_EXT)}")
     ensure_dirs()
@@ -99,7 +101,8 @@ def cached(name: str, fn: Callable[[], Any], *, key: dict, kind: str = "pickle",
         for base in (ARTIFACTS_DIR, *EXTRA_ARTIFACT_DIRS):
             path = base / f"{name}{_EXT[kind]}"
             if path.exists() and _key_matches(base, name, key):
-                print(f"[cache] loaded {path.name}")
+                if not quiet:
+                    print(f"[cache] loaded {path.name}")
                 return _load(path, kind)
             if path.exists():
                 print(f"[cache] key changed for {path.name}, recomputing")

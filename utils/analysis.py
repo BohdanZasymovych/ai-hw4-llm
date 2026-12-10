@@ -62,3 +62,13 @@ def plot_categories(runs: pd.DataFrame, configs: list) -> None:
     plt.ylabel(None)
     plt.legend(title=None, loc="upper left", bbox_to_anchor=(1, 1))
     plt.show()
+
+
+def vote(preds: pd.DataFrame, tie: str) -> pd.Series:
+    """Majority vote over the columns (one per model) for every row; among equally frequent answers, the answer of
+    column `tie` if it is one of them, otherwise the one of the first such column."""
+    def pick(row: pd.Series) -> str:
+        counts = row.value_counts()
+        top = set(counts[counts == counts.max()].index)
+        return row[tie] if row[tie] in top else next(a for a in row if a in top)
+    return preds.apply(pick, axis=1)

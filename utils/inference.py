@@ -108,17 +108,19 @@ def check_access(model_ids: list[str]) -> None:
 def _check(df: pd.DataFrame, val: pd.DataFrame, strategy: str) -> None:
     """Fail before caching if the outputs are unusable, so a broken run is never saved. Failing tool code is a
     model error to analyse, not a broken run, so tool use is checked for empty outputs only."""
-    assert df["id"].tolist() == val["id"].tolist(), "ids are not aligned with the validation split"
+    assert df["id"].tolist() == val["id"].tolist(), "ids are not aligned with the input problems"
     empty, unparsed = (df["raw"].str.strip().str.len() < 2).mean(), (~df["ok"]).mean()
     if empty > 0.05 or (strategy != "tool" and unparsed > 0.5):
         raise ValueError(f"{strategy}: {empty:.0%} empty and {unparsed:.0%} unparsed outputs, the generation looks broken")
 
 
-def run_strategy(engine: LazyEngine, strategy: str, val: pd.DataFrame, fit: pd.DataFrame) -> pd.DataFrame:
-    """Greedy answers of one strategy: id, raw output, truncated flag, canonical prediction and whether one was found."""
+def run_strategy(engine: LazyEngine, strategy: str, val: pd.DataFrame, fit: pd.DataFrame | None,
+                 max_tokens: int | None = None) -> pd.DataFrame:
+    """Answers of one strategy to the problems in `val` (the validation split or a part of the test set): id, raw output,
+    truncated flag, canonical prediction and whether one was found. `fit` gives the few-shot examples."""
     shots = few_shots(fit) if strategy == "few_shot" else {}
     conversations = [build_messages(strategy, row.statement, shots.get(row.skill)) for row in val.itertuples()]
-    raw, truncated = engine.chat(conversations, MAX_TOKENS[strategy])
+    raw, truncated = engine.chat(conversations, max_tokens or MAX_TOKENS[strategy])
     if strategy == "tool":
         results = [run_code(extract_code(text)) for text in raw]
         pred, ok = [r[0] for r in results], [r[1] for r in results]
