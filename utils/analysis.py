@@ -33,8 +33,8 @@ def plot_accuracy(table: pd.DataFrame, colors: list) -> None:
     ax = table["accuracy, %"].plot.barh(color=colors, figsize=(7, 0.45 * len(table) + 1))
     ax.invert_yaxis()
     labels = [f"{r['accuracy, %']:.1f}% ({r['correct']}/{r['problems']})" for _, r in table.astype(object).iterrows()]
-    ax.bar_label(ax.containers[0], labels=labels, padding=3)
-    ax.set_xlim(0, 110)
+    ax.bar_label(ax.containers[0], labels=labels, label_type="center")  # inside the bars, so they never hit the frame
+    ax.set_xlim(0, 100)
     ax.set_xlabel("validation accuracy, %")
     ax.set_ylabel(None)
     plt.show()
