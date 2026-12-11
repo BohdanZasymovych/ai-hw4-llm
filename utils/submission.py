@@ -3,7 +3,6 @@ a single-model submission and a majority-vote submission are written in the form
 import hashlib
 import os
 import subprocess
-import sys
 
 import pandas as pd
 
@@ -87,7 +86,7 @@ def submit(name: str, message: str) -> str:
     digest = hashlib.md5(path.read_bytes()).hexdigest()
     if marker.exists() and marker.read_text() == digest:
         return f"{name}: already submitted, skipped"
-    run = subprocess.run([sys.executable, "-m", "kaggle", "competitions", "submit", "-c", COMPETITION, "-f", str(path),
+    run = subprocess.run(["kaggle", "competitions", "submit", "-c", COMPETITION, "-f", str(path),
                           "-m", message], capture_output=True, text=True, env={**os.environ, **_kaggle_env()})
     output = (run.stdout + run.stderr).strip()
     if run.returncode or "error" in output.lower():
