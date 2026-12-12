@@ -2,7 +2,8 @@
 
 Call sync_down() at the top of a notebook and sync_up() after expensive steps.
 Auth: HF_TOKEN env var, `hf auth login` locally, or a Kaggle secret named HF_TOKEN.
-Repo: env var HW4_HF_REPO, default "<your HF username>/hw4-artifacts".
+Repo: env var HW4_HF_REPO, default "<HF username of the token>/hw4-artifacts"
+(e.g. BohdanZasymovych/hw4-artifacts).
 HW4_OFFLINE=1 turns all uploads and downloads off (local tests).
 """
 import os
