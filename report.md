@@ -26,20 +26,20 @@ I also wrote a function that normalizes the model output. It parses the number f
 I compared 2 models, Gemma-3-4B-it and MamayLM-4B, with 4 prompting strategies each: Zero-shot, Chain-of-thought, Few-shot and Tool use. The [full prompts](#appendix-b) are in the appendix. The metric is accuracy, $\frac{\#\text{correct}}{\#\text{all}}$ on the validation part. Results are in the [accuracy table](#tab-c1).
 
 - **Models.** MamayLM-4B is about equal to Gemma-3-4B-it with Zero-shot and Chain-of-thought, and better with Few-shot and Tool use. The best configuration is MamayLM-4B with Few-shot (91.8%).
-- **Strategies.** Reasoning gives the biggest gain: Chain-of-thought is about 16 points above Zero-shot for both models. Tool use is the weakest strategy, mainly for Gemma-3-4B-it (46.4%). In 121 of its 124 failed programs it assigns `answer` inside a function, so the runner cannot read it and returns no answer ([example: Problem 2](#problem-2)). A better prompt would probably fix this.
-- **Skills.** The hardest skills are rounding, fraction reduction and divisibility tests, which need digit-level reasoning. Word problems, geometry and motion are almost always solved ([accuracy per skill](#fig-c1)).
+- **Strategies.** Reasoning gives the biggest gain: Chain-of-thought is about 16 points above Zero-shot for both models. Tool use is the weakest strategy, mainly for Gemma-3-4B-it (46.4%). It often assigns `answer` inside a function, so the runner cannot read it and there is no answer ([example: Problem 2](#problem-2)). A better prompt would probably fix this.
+- **Skills.** The hardest skills are rounding, fraction reduction and divisibility tests, which need digit-level reasoning. The easiest skills are one-step word problems, motion and volume problems ([accuracy per skill](#fig-c1)).
 
-Only a small share of the errors are the typical errors from `train.csv` (for the best configuration, 2 of 25 errors; [error categories](#fig-c2)). So either the models avoid them or the errors are too diverse to be called typical, and this column is of little use. Most failures are not calculation mistakes but misread tasks. For example, in [Problem 1](#problem-1) Gemma-3-4B-it does not understand "неповна частка" (the integer part of a quotient) and answers $11.8$ instead of $11$.
+Only a small share of the errors are the typical errors from `train.csv` (for the best configuration, 2 of 25 errors; [error categories](#fig-c2)). So either the models avoid them or the errors are too diverse to be called typical, and this column is of little use. The failures are a mix of arithmetic slips and misread tasks. For example, in [Problem 1](#problem-1) Gemma-3-4B-it does not understand "неповна частка" and answers $11.8$ instead of $11$.
 
 ---
 
 ## Fine-tuning
 
-I fine-tuned MamayLM-4B because it was clearly better than Gemma-3-4B-it. As a bonus task I distilled Qwen3-4B-Instruct: it solved every problem of the train part 4 times with the Chain-of-thought prompt from the previous section, and I used its answers and reasoning as training data. Qwen3-4B-Instruct is only a teacher and never answers test problems. It solved most problems correctly (98.6% of samples), with issues in a few skills ([teacher accuracy per skill](#fig-e1)). I dropped the solutions whose answer differs from the correct one. I also oversampled: 2 solutions for most problems and 4 for the weak skills.
+I fine-tuned MamayLM-4B because it was better than Gemma-3-4B-it with Few-shot and Tool use. As a bonus task I distilled Qwen3-4B-Instruct: it solved every problem of the train part 4 times with the Chain-of-thought prompt from the previous section, and I used its answers and reasoning as training data. Qwen3-4B-Instruct is only a teacher and never answers test problems. It solved most problems correctly (98.6% of samples), with issues in a few skills ([teacher accuracy per skill](#fig-e1)). I dropped the solutions whose answer differs from the correct one. I also oversampled: 2 solutions for most problems and 4 for the weak skills.
 
 I trained with LoRA (rank 32) for 2 epochs with learning rate $2 \cdot 10^{-4}$. The loss decreases and stays on a plateau at about 0.1, so the training was complete ([training loss](#fig-e2)).
 
-To see what actually helps, I trained 4 more models: without the answer check, without oversampling, and on only 50% and 25% of the problems. All fine-tuned models are better than the best prompting result, Few-shot (91.8%). The best are the models without oversampling (95.8%) and on 50% of the problems (96.1%), but the differences between fine-tuned models are small and likely noise from the small validation part ([fine-tuning results table](#tab-e1)). The answer check helps slightly (93.8% without it). Even with 25% of the data the score is almost the same (94.4% vs 95.4%), so more data most likely will not help, and I dropped the idea of generating more data.
+To see what actually helps, I trained 4 more models: without the answer check, without oversampling, and on only 50% and 25% of the problems. All fine-tuned models are at or above the best prompting result, Few-shot (91.8%). The best are the models without oversampling (95.8%) and on 50% of the problems (96.1%), but the differences between fine-tuned models are small and likely noise from the small validation part ([fine-tuning results table](#tab-e1)). The answer check helps slightly (93.8% without it). Even with 25% of the data the score is almost the same (94.4% vs 95.4%), so more data most likely will not help, and I dropped the idea of generating more data.
 
 ---
 
@@ -53,7 +53,7 @@ I submitted to Kaggle two models: the best single fine-tuned model (SFT without 
 
 ## Results reproduction
 
-Clone the [repository](https://github.com/BohdanZasymovych/ai-hw4-llm) and run (on Ubunutu)
+Clone the [repository](https://github.com/BohdanZasymovych/ai-hw4-llm) and run (on Ubuntu)
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
